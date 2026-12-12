@@ -210,7 +210,14 @@ button:disabled{opacity:.6;cursor:wait}
 <script>
 /* ===== Configuración ===== */
 // Pega aquí tu config de Firebase. Vacío = MODO DEMO (datos solo en este navegador, sin seguridad real).
-const CFG = {};
+const CFG = {
+  apiKey: "AIzaSyDtZLLkGsGglNhZdvkTyHswNeXBPu-O9OY",
+  authDomain: "dengue-e7be7.firebaseapp.com",
+  projectId: "dengue-e7be7",
+  storageBucket: "dengue-e7be7.firebasestorage.app",
+  messagingSenderId: "324957477137",
+  appId: "1:324957477137:web:0d7e742604be4fb76c94b0"
+};
 const ADMIN_EMAIL = 'admin@carabayllo.pe';   // cuenta que creas en Firebase Authentication
 const DOM = '@dni.dengue.pe';                // los vecinos entran como DNI + este dominio (interno)
 const BOX = {latMin: -12.00, latMax: -11.65, lngMin: -77.20, lngMax: -76.85}; // zona de cobertura
@@ -236,6 +243,16 @@ const IC = {
 const NOM = {sospechoso: 'Caso sospechoso', confirmado: 'Caso confirmado', criadero: 'Criadero'};
 const COL = {sospechoso: '#e8a317', confirmado: '#d13b30', criadero: '#2563eb'};
 const fecha = t => new Date(t).toLocaleDateString('es-PE', {day: '2-digit', month: '2-digit', year: 'numeric'});
+function errFB(x, def) { // mensajes claros cuando falta configurar algo en Firebase
+  const c = (x && x.code) || '';
+  if (c === 'auth/operation-not-allowed' || c === 'auth/configuration-not-found') return 'Falta activar "Correo y contraseña" en Firebase > Authentication.';
+  if (c === 'permission-denied') return 'Firebase rechazó la operación: publica las reglas de firestore.rules y revisa que el usuario esté aprobado.';
+  if (c === 'auth/unauthorized-domain') return 'Agrega este sitio en Firebase > Authentication > Configuración > Dominios autorizados.';
+  if (c === 'auth/network-request-failed' || c === 'unavailable') return 'Sin conexión. Revisa tu internet.';
+  if (c === 'failed-precondition' || c === 'not-found') return 'Falta crear la base de datos en Firebase > Firestore Database.';
+  if (c === 'auth/api-key-not-valid.-please-pass-a-valid-api-key.' || c === 'auth/invalid-api-key') return 'La apiKey de Firebase no es válida: cópiala de nuevo en CFG.';
+  return def;
+}
 const nombreCorto = u => u.nombres.split(' ')[0] + ' ' + u.apellidos.split(' ')[0];
 let ses = JSON.parse(sessionStorage.getItem('cs_ses') || 'null');
 $('demo').hidden = FB;
@@ -269,7 +286,7 @@ $('fReg').onsubmit = async e => {
       await db.set('usuarios', dni, datos);
     }
     $('fReg').reset(); msg('Solicitud enviada. Espera la aprobación del administrador para ingresar.', true);
-  } catch (x) { msg('No se pudo enviar. Revisa tu conexión e inténtalo de nuevo.'); }
+  } catch (x) { msg(errFB(x, 'No se pudo enviar. Revisa tu conexión e inténtalo de nuevo.')); }
 };
 
 $('fIn').onsubmit = async e => {
@@ -280,7 +297,7 @@ $('fIn').onsubmit = async e => {
     if (FB) {
       const esAdm = u.toLowerCase() === 'administrador';
       try { await AUTH.signInWithEmailAndPassword(esAdm ? ADMIN_EMAIL : u + DOM, p); }
-      catch (x) { return msg(x.code === 'auth/too-many-requests' ? 'Demasiados intentos. Espera unos minutos.' : bad); }
+      catch (x) { return msg(x.code === 'auth/too-many-requests' ? 'Demasiados intentos. Espera unos minutos.' : errFB(x, bad)); }
       if (esAdm) { ses = {rol: 'admin', dni: 'admin', uid: AUTH.currentUser.uid, nombre: 'Administrador'}; return entrar(); }
       const us = await db.get('usuarios', u), f = estadoMsg(us);
       if (f) { await AUTH.signOut(); return msg(f); }
@@ -291,7 +308,7 @@ $('fIn').onsubmit = async e => {
     if (!us || p !== u) return msg(bad);
     const f = estadoMsg(us); if (f) return msg(f);
     ses = {rol: 'user', dni: u, uid: u, nombre: nombreCorto(us)}; entrar();
-  } catch (x) { msg('No se pudo ingresar. Revisa tu conexión.'); }
+  } catch (x) { msg(errFB(x, 'No se pudo ingresar. Revisa tu conexión.')); }
 };
 
 $('salir').onclick = async () => { if (FB) { try { await AUTH.signOut(); } catch (e) {} } sessionStorage.removeItem('cs_ses'); location.reload(); };
@@ -319,7 +336,8 @@ function ver(v) {
 /* ---------- solicitudes (admin) ---------- */
 async function solicitudes() {
   const f = $('fEst').value;
-  const us = (await db.all('usuarios')).sort((a, b) => b.t - a.t).filter(u => !f || u.estado === f);
+  let us; try { us = (await db.all('usuarios')).sort((a, b) => b.t - a.t).filter(u => !f || u.estado === f); }
+  catch (e) { $('sBody').innerHTML = '<tr><td colspan="6" class="err">' + esc(errFB(e, 'No se pudieron cargar las solicitudes.')) + '</td></tr>'; return; }
   $('sBody').innerHTML = us.map(u => `<tr><td>${esc(u.id)}</td><td>${esc(u.apellidos)}, ${esc(u.nombres)}</td><td><a href="tel:${esc(u.telefono)}">${esc(u.telefono)}</a></td><td>${fecha(u.t)}</td>
     <td><span class="st ${esc(u.estado)}">${esc(u.estado)}</span></td>
     <td>${u.estado !== 'aprobado' ? `<button data-a="aprobado" data-id="${esc(u.id)}">Aprobar</button>` : ''}${u.estado !== 'rechazado' ? `<button class="no" data-a="rechazado" data-id="${esc(u.id)}">${u.estado === 'aprobado' ? 'Quitar acceso' : 'Rechazar'}</button>` : ''}</td></tr>`).join('')
@@ -404,7 +422,7 @@ async function pintar() {
     rep.forEach(d => { const v = d.estado === 'verificado'; L.circleMarker([d.lat, d.lng], {radius: 8, color: v ? '#12302e' : '#fff', weight: v ? 2.5 : 1.5, fillColor: COL[d.tipo], fillOpacity: .85})
       .bindPopup('<b>' + NOM[d.tipo] + (v ? ' ✔ verificado' : '') + '</b><br>' + esc(d.zona || d.dir || 'Sin zona') + '<br>' + fecha(d.t)).addTo(capa); });
     rec.forEach(d => { if (esFoco(d, rec)) L.circle([d.lat, d.lng], {radius: 300, color: '#d13b30', weight: 1, fillOpacity: .07, interactive: false}).addTo(capa); });
-  } catch (e) { rmsg('No se pudieron cargar los reportes. Revisa tu conexión.'); }
+  } catch (e) { rmsg(errFB(e, 'No se pudieron cargar los reportes. Revisa tu conexión.')); }
 }
 
 $('zona').oninput = () => { zonaManual = true; };
@@ -451,7 +469,7 @@ $('enviar').onclick = async () => {
     map.removeLayer(selM); if (selC) map.removeLayer(selC); sel = selM = selC = null; zonaManual = false;
     $('zona').value = ''; $('dir').textContent = ''; $('lug').innerHTML = ''; $('ubi').className = 'mut'; $('ubi').textContent = 'Toca el mapa o usa tu ubicación para otro reporte.';
     pintar();
-  } catch (e) { rmsg('No se pudo enviar. Revisa tu conexión e inténtalo de nuevo.'); }
+  } catch (e) { rmsg(errFB(e, 'No se pudo enviar. Revisa tu conexión e inténtalo de nuevo.')); }
   finally { btn.disabled = false; }
 };
 
@@ -481,7 +499,7 @@ async function dash() {
     const [rep, us, pv] = await Promise.all([db.all('reportes'), db.all('usuarios'), db.all('reportes_priv')]);
     ALL = rep.sort((a, b) => b.t - a.t); USR = {}; us.forEach(u => USR[u.id] = u); PRIV = {}; pv.forEach(p => PRIV[p.id] = p);
     recalcFoco(); render();
-  } catch (e) { $('dCount').textContent = 'No se pudieron cargar los datos. Revisa tu conexión.'; }
+  } catch (e) { $('dCount').textContent = errFB(e, 'No se pudieron cargar los datos. Revisa tu conexión.'); }
 }
 function render() {
   $('dTipo').value = F.tipo;
