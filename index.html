@@ -145,7 +145,7 @@ button:disabled{opacity:.6;cursor:wait}
       <button>Enviar solicitud</button>
     </form>
     <div id="amsg" class="msg"></div>
-    <div id="demo" class="demo" hidden>Modo demo: los datos se guardan solo en este navegador y no hay seguridad real. Conecta Firebase para usarlo con la población.</div>
+    <div id="demo" class="demo" hidden>Modo demo: los datos se guardan solo en este navegador y no hay seguridad real. Conecta Firebase para compartir los datos entre equipos.</div>
   </div></div>
 </section>
 
@@ -205,7 +205,6 @@ button:disabled{opacity:.6;cursor:wait}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 /* ===== Configuración ===== */
@@ -218,13 +217,13 @@ const CFG = {
   messagingSenderId: "324957477137",
   appId: "1:324957477137:web:0d7e742604be4fb76c94b0"
 };
-const ADMIN_EMAIL = 'admin@carabayllo.pe';   // cuenta que creas en Firebase Authentication
-const DOM = '@dni.dengue.pe';                // los vecinos entran como DNI + este dominio (interno)
+const ADMIN_HASH = 'b20b0f63ce2ed361e8845d6bf2e59811aaa06ec96bcdb92f9bc0c5a25e83c9a6'; // SHA-256 de la contraseña del administrador (ahora: "administrador")
 const BOX = {latMin: -12.00, latMax: -11.65, lngMin: -77.20, lngMax: -76.85}; // zona de cobertura
 const MAX_DIA = 5;                           // reportes por persona por día
 const FB = !!CFG.projectId && typeof firebase !== 'undefined';
-let fs, AUTH;
-if (FB) { firebase.initializeApp(CFG); fs = firebase.firestore(); AUTH = firebase.auth(); AUTH.setPersistence(firebase.auth.Auth.Persistence.SESSION); }
+let fs;
+if (FB) { firebase.initializeApp(CFG); fs = firebase.firestore(); }
+async function sha(t) { if (!(window.crypto && crypto.subtle)) throw {code: 'sin-https'}; const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
 
 const ls = c => JSON.parse(localStorage.getItem('cs_' + c) || '{}');
 const db = {
@@ -245,9 +244,8 @@ const COL = {sospechoso: '#e8a317', confirmado: '#d13b30', criadero: '#2563eb'};
 const fecha = t => new Date(t).toLocaleDateString('es-PE', {day: '2-digit', month: '2-digit', year: 'numeric'});
 function errFB(x, def) { // mensajes claros cuando falta configurar algo en Firebase
   const c = (x && x.code) || '';
-  if (c === 'auth/operation-not-allowed' || c === 'auth/configuration-not-found') return 'Falta activar "Correo y contraseña" en Firebase > Authentication.';
-  if (c === 'permission-denied') return 'Firebase rechazó la operación: publica las reglas de firestore.rules y revisa que el usuario esté aprobado.';
-  if (c === 'auth/unauthorized-domain') return 'Agrega este sitio en Firebase > Authentication > Configuración > Dominios autorizados.';
+  if (c === 'sin-https') return 'Abre el sistema desde https (por ejemplo GitHub Pages) para poder ingresar como administrador.';
+  if (c === 'permission-denied') return 'Firebase rechazó la operación: publica las reglas de firestore.rules en Firestore > Reglas.';
   if (c === 'auth/network-request-failed' || c === 'unavailable') return 'Sin conexión. Revisa tu internet.';
   if (c === 'failed-precondition' || c === 'not-found') return 'Falta crear la base de datos en Firebase > Firestore Database.';
   if (c === 'auth/api-key-not-valid.-please-pass-a-valid-api-key.' || c === 'auth/invalid-api-key') return 'La apiKey de Firebase no es válida: cópiala de nuevo en CFG.';
@@ -272,19 +270,9 @@ $('fReg').onsubmit = async e => {
   if (ap.length < 2 || no.length < 2) return msg('Escribe tus apellidos y nombres completos.');
   const datos = {apellidos: ap, nombres: no, telefono: tel, estado: 'pendiente', t: Date.now()};
   try {
-    if (FB) {
-      try { await AUTH.createUserWithEmailAndPassword(dni + DOM, dni); }
-      catch (x) {
-        if (x.code !== 'auth/email-already-in-use') throw x;
-        try { await AUTH.signInWithEmailAndPassword(dni + DOM, dni); } catch (y) { return msg('Este DNI ya está inscrito.'); }
-        if (await db.get('usuarios', dni)) { await AUTH.signOut(); return msg('Este DNI ya está inscrito.'); }
-      }
-      await db.set('usuarios', dni, datos); await AUTH.signOut();
-    } else {
-      const ya = await db.get('usuarios', dni);
-      if (ya) return msg('Este DNI ya tiene una solicitud (' + ya.estado + ').');
-      await db.set('usuarios', dni, datos);
-    }
+    const ya = await db.get('usuarios', dni);
+    if (ya) return msg('Este DNI ya tiene una solicitud (' + ya.estado + ').');
+    await db.set('usuarios', dni, datos);
     $('fReg').reset(); msg('Solicitud enviada. Espera la aprobación del administrador para ingresar.', true);
   } catch (x) { msg(errFB(x, 'No se pudo enviar. Revisa tu conexión e inténtalo de nuevo.')); }
 };
@@ -294,16 +282,10 @@ $('fIn').onsubmit = async e => {
   const u = $('u').value.trim(), p = $('p').value, bad = 'Usuario o contraseña incorrectos.';
   const estadoMsg = us => !us ? bad : us.estado === 'pendiente' ? 'Tu solicitud sigue pendiente de aprobación.' : us.estado !== 'aprobado' ? 'Tu acceso no está habilitado. Comunícate con el administrador.' : '';
   try {
-    if (FB) {
-      const esAdm = u.toLowerCase() === 'administrador';
-      try { await AUTH.signInWithEmailAndPassword(esAdm ? ADMIN_EMAIL : u + DOM, p); }
-      catch (x) { return msg(x.code === 'auth/too-many-requests' ? 'Demasiados intentos. Espera unos minutos.' : errFB(x, bad)); }
-      if (esAdm) { ses = {rol: 'admin', dni: 'admin', uid: AUTH.currentUser.uid, nombre: 'Administrador'}; return entrar(); }
-      const us = await db.get('usuarios', u), f = estadoMsg(us);
-      if (f) { await AUTH.signOut(); return msg(f); }
-      ses = {rol: 'user', dni: u, uid: AUTH.currentUser.uid, nombre: nombreCorto(us)}; return entrar();
+    if (u.toLowerCase() === 'administrador') {
+      if (await sha(p) !== ADMIN_HASH) return msg(bad);
+      ses = {rol: 'admin', dni: 'admin', uid: 'admin', nombre: 'Administrador'}; return entrar();
     }
-    if (u === 'administrador' && p === 'administrador') { ses = {rol: 'admin', dni: 'admin', uid: 'admin', nombre: 'Administrador'}; return entrar(); }
     const us = await db.get('usuarios', u);
     if (!us || p !== u) return msg(bad);
     const f = estadoMsg(us); if (f) return msg(f);
@@ -311,7 +293,7 @@ $('fIn').onsubmit = async e => {
   } catch (x) { msg(errFB(x, 'No se pudo ingresar. Revisa tu conexión.')); }
 };
 
-$('salir').onclick = async () => { if (FB) { try { await AUTH.signOut(); } catch (e) {} } sessionStorage.removeItem('cs_ses'); location.reload(); };
+$('salir').onclick = () => { sessionStorage.removeItem('cs_ses'); location.reload(); };
 
 function entrar() {
   sessionStorage.setItem('cs_ses', JSON.stringify(ses));
@@ -550,11 +532,7 @@ $('csv').onclick = () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + t], {type: 'text/csv'})); a.download = 'reportes_dengue.csv'; a.click();
 };
 
-if (FB) AUTH.onAuthStateChanged(u => {
-  if (u && ses && $('app').hidden) entrar();
-  if (!u && ses) { ses = null; sessionStorage.removeItem('cs_ses'); location.reload(); }
-});
-else if (ses) entrar();
+if (ses) entrar();
 </script>
 </body>
 </html>
