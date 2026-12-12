@@ -329,7 +329,11 @@ async function solicitudes() {
 $('fEst').onchange = solicitudes;
 
 /* ---------- mapa ---------- */
-let map, capa, sel = null, selM = null, selC = null, tk = 0, zonaManual = false;
+let map, capa, sel = null, selM = null, selC = null, tk = 0, zonaManual = false, gpsStop = null;
+function textoUbi(prec) {
+  $('ubi').textContent = prec ? 'Ubicación por GPS, precisión de ±' + prec + ' m.' + (prec > 100 ? ' Precisión baja: sal a un lugar abierto y toca el botón otra vez, o arrastra el marcador.' : '') : 'Ubicación marcada en el mapa. Puedes arrastrar el marcador para ajustarla.';
+  $('ubi').className = 'mut' + (prec > 100 ? ' warn' : '');
+}
 function dist(a, b) {
   const R = 6371000, r = x => x * Math.PI / 180, dLa = r(b.lat - a.lat), dLo = r(b.lng - a.lng);
   const h = Math.sin(dLa / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLo / 2) ** 2;
@@ -371,10 +375,9 @@ function elegir(lat, lng, prec) {
   sel = {lat: +lat.toFixed(3), lng: +lng.toFixed(3), prec: prec || 0, dir: ''};
   if (selM) map.removeLayer(selM); if (selC) map.removeLayer(selC);
   selM = L.marker([lat, lng], {draggable: true}).addTo(map);
-  selM.on('dragend', () => { const p = selM.getLatLng(); elegir(p.lat, p.lng); });
+  selM.on('dragend', () => { if (gpsStop) gpsStop(); const p = selM.getLatLng(); elegir(p.lat, p.lng); });
   selC = prec ? L.circle([lat, lng], {radius: prec, color: '#0f766e', weight: 1, fillOpacity: .1, interactive: false}).addTo(map) : null;
-  $('ubi').textContent = prec ? 'Ubicación por GPS, precisión de ±' + prec + ' m.' + (prec > 100 ? ' Precisión baja: sal a un lugar abierto y toca el botón otra vez, o arrastra el marcador.' : '') : 'Ubicación marcada en el mapa. Puedes arrastrar el marcador para ajustarla.';
-  $('ubi').className = 'mut' + (prec > 100 ? ' warn' : '');
+  textoUbi(prec);
   const mi = ++tk; $('dir').textContent = 'Buscando la calle…'; lugares(sel.lat, sel.lng, mi);
   direccion(sel.lat, sel.lng).then(d => {
     if (mi !== tk || !sel) return;
@@ -392,7 +395,7 @@ async function mapa() {
     const sat = L.tileLayer(E + 'World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom: 19, attribution: 'Tiles © Esri'});
     L.control.layers({'Calles': calle, 'Satélite': sat}).addTo(map);
     capa = L.layerGroup().addTo(map);
-    map.on('click', e => elegir(e.latlng.lat, e.latlng.lng));
+    map.on('click', e => { if (gpsStop) gpsStop(); elegir(e.latlng.lat, e.latlng.lng); });
   }
   setTimeout(() => map.invalidateSize(), 50);
   pintar();
@@ -410,28 +413,34 @@ async function pintar() {
 $('zona').oninput = () => { zonaManual = true; };
 $('gps').onclick = () => {
   if (!navigator.geolocation) return rmsg('Tu navegador no permite ubicación. Toca el mapa.');
-  const b = $('gps'); b.disabled = true; b.textContent = 'Buscando señal GPS…'; rmsg('');
-  let best = null, fin = false, w, tm, pv = null;
-  const cerrar = () => {
-    if (fin) return; fin = true; navigator.geolocation.clearWatch(w); clearTimeout(tm);
-    if (pv) { map.removeLayer(pv); pv = null; }
-    b.disabled = false; b.textContent = 'Usar mi ubicación actual';
-    if (!best) return rmsg('No se pudo obtener tu ubicación. Revisa el permiso o toca el mapa.');
-    const c = best.coords, prec = Math.round(c.accuracy);
-    if (elegir(c.latitude, c.longitude, prec)) map.setView([c.latitude, c.longitude], prec <= 60 ? 18 : 16);
-  };
-  // Escucha hasta 25 s y se queda con la lectura más precisa; se detiene antes si llega a ±20 m
-  w = navigator.geolocation.watchPosition(p => {
-    const c = p.coords;
-    if (!best || c.accuracy < best.coords.accuracy) {
-      if (!best) map.setView([c.latitude, c.longitude], 17);
-      best = p; b.textContent = 'Mejorando precisión… ±' + Math.round(c.accuracy) + ' m';
-      if (pv) map.removeLayer(pv);
-      pv = L.circle([c.latitude, c.longitude], {radius: c.accuracy, color: '#0f766e', weight: 1, fillOpacity: .1, interactive: false}).addTo(map);
+  const b = $('gps'); b.disabled = true; b.textContent = 'Buscando ubicación…'; rmsg('');
+  let best = null, fin = false, geo = null, w, tm, ti;
+  const poner = p => { // el marcador aparece de inmediato y se afina en vivo
+    const c = p.coords, prec = Math.round(c.accuracy), pos = [c.latitude, c.longitude];
+    if (!selM || !geo || dist(geo, {lat: c.latitude, lng: c.longitude}) > 60) {
+      if (elegir(c.latitude, c.longitude, prec)) { geo = {lat: c.latitude, lng: c.longitude}; map.setView(pos, prec <= 60 ? 18 : 17); }
+    } else {
+      selM.setLatLng(pos);
+      if (selC) { selC.setLatLng(pos); selC.setRadius(c.accuracy); } else selC = L.circle(pos, {radius: c.accuracy, color: '#0f766e', weight: 1, fillOpacity: .1, interactive: false}).addTo(map);
+      sel.lat = +c.latitude.toFixed(3); sel.lng = +c.longitude.toFixed(3); sel.prec = prec; textoUbi(prec);
     }
-    if (c.accuracy <= 20) cerrar();
-  }, cerrar, {enableHighAccuracy: true, timeout: 30000, maximumAge: 0});
-  tm = setTimeout(cerrar, 25000);
+  };
+  const cerrar = (colocar = true) => {
+    if (fin) return; fin = true; navigator.geolocation.clearWatch(w); clearTimeout(tm); clearTimeout(ti); gpsStop = null;
+    b.disabled = false; b.textContent = 'Usar mi ubicación actual';
+    if (colocar === false) return;
+    if (best) poner(best); else rmsg('No se pudo obtener tu ubicación. Revisa el permiso o toca el mapa.');
+  };
+  gpsStop = () => cerrar(false);
+  const idle = () => { clearTimeout(ti); ti = setTimeout(cerrar, 6000); }; // termina si deja de mejorar
+  const lectura = p => {
+    if (fin) return;
+    if (!best || p.coords.accuracy < best.coords.accuracy) { best = p; b.textContent = 'Afinando… ±' + Math.round(p.coords.accuracy) + ' m'; poner(p); idle(); }
+    if (p.coords.accuracy <= 30) cerrar();
+  };
+  navigator.geolocation.getCurrentPosition(lectura, () => {}, {enableHighAccuracy: false, timeout: 4000, maximumAge: 120000}); // primera ubicación rápida
+  w = navigator.geolocation.watchPosition(lectura, () => cerrar(), {enableHighAccuracy: true, timeout: 15000, maximumAge: 0});
+  tm = setTimeout(cerrar, 15000);
 };
 
 $('enviar').onclick = async () => {
